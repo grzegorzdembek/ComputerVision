@@ -17,12 +17,6 @@ def captureBackgroundFrames(output_directory: Path, target_count: int = 10) -> l
         print("Nie wykryto kamery - wygeneruje syntetyczne tla zastepcze.")
         return createSyntheticBackgrounds(target_count)
 
-    print("=================================================================")
-    print(" KROK 1: ZBIERANIE TLA Z KAMERY")
-    print(f"  [SPACJA] - Zrob zdjecie")
-    print("  [ENTER]  - Koniec")
-    print("=================================================================")
-
     while True:
         is_read, frame = capture.read()
         if not is_read:
@@ -47,10 +41,11 @@ def captureBackgroundFrames(output_directory: Path, target_count: int = 10) -> l
     cv.destroyAllWindows()
 
     if len(captured_frames) == 0:
-        print("Nie zapisano zadnego zdjecia z kamery - uzywam tel syntetycznych.")
+        print("Nie zapisano zadnego zdjecia z kamery - uzywam syntetycznych.")
         return createSyntheticBackgrounds(target_count)
 
     return captured_frames
+
 
 def createSyntheticBackgrounds(count: int, frame_width: int = 640, frame_height: int = 480) -> list[np.ndarray]:
     """Awaryjny generator tel (szum + gradienty), jesli kamera jest odlaczona."""
@@ -62,6 +57,7 @@ def createSyntheticBackgrounds(count: int, frame_width: int = 640, frame_height:
         background = np.clip(background.astype(np.int16) + noise, 0, 255).astype(np.uint8)
         backgrounds.append(background)
     return backgrounds
+
 
 def drawRedBall(image: np.ndarray) -> tuple[np.ndarray, tuple[int, float, float, float, float]]:
     frame_height, frame_width = image.shape[:2]
@@ -134,6 +130,7 @@ def drawDistractorObject(image: np.ndarray) -> np.ndarray:
 
     return result_image
 
+
 def generateDatasetSplit(
     dataset_root: Path,
     split_name: str,
@@ -184,6 +181,7 @@ def generateDatasetSplit(
                 cv.putText(preview_image, "red_ball (0)", (x1, max(20, y1 - 6)), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2)
             cv.imwrite(str(preview_directory / f"preview_{stem_name}.jpg"), preview_image)
 
+
 def createDatasetYaml(lab_directory: Path, dataset_root: Path) -> Path:
     yaml_path = lab_directory / "dataset.yaml"
     yaml_content = (
@@ -196,6 +194,7 @@ def createDatasetYaml(lab_directory: Path, dataset_root: Path) -> Path:
     )
     yaml_path.write_text(yaml_content, encoding="utf-8")
     return yaml_path
+
 
 def main() -> None:
     lab_directory = Path(__file__).resolve().parent
@@ -216,6 +215,7 @@ def main() -> None:
     print(f"  Zbiór danych: {dataset_root}")
     print(f"  Konfiguracja: {yaml_path}")
     print(f"  Podglad etykiet: {preview_directory}")
+
 
 if __name__ == "__main__":
     main()

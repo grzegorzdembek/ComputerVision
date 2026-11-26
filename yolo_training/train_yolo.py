@@ -1,28 +1,23 @@
-# lab5: trening sieci YOLO (fine-tuning) oraz ewaluacja na zbiorze testowym
 from pathlib import Path
 
 from ultralytics import YOLO
 
 
 def trainYoloModel(dataset_yaml_path: Path, project_directory: Path) -> Path:
-    """
-    Laduje lekki model bazowy yolo11n.pt i dotrenowuje go na naszym zbiorze czerwonych kulek.
-    Zwraca sciezke do pliku z najlepszymi wagami (best.pt).
-    """
-    # pobieramy bazowy model nano (najlzejsza architektura, idealna pod wysoki FPS na kamerze)
+    # bazowy model nano
     base_model = YOLO("yolo11n.pt")
 
     base_model.train(
         data=str(dataset_yaml_path),
         epochs=30,                       # liczba pelnych przejsc przez zbior treningowy
-        imgsz=416,                       # rozmiar wejsciowy sieci (416x416 - dobry kompromis jakosc/FPS)
+        imgsz=416,                       # rozmiar wejsciowy sieci
         batch=16,                        # ile obrazkow karta GPU przetwarza naraz w jednym kroku
         device=0,                        # 0 oznacza pierwsza karte NVIDIA (GTX 1650 Ti)
-        amp=False,                       # wylaczamy FP16 (zapobiega bledom NaN na kartach GTX 1650/1660)
+        amp=False,                       # zapobiega bledom NaN na kartach GTX 1650/1660
         workers=0,                       # bezpieczne wczytywanie danych w jednym procesie na Windowsie
         project=str(project_directory),  # folder glowny na wyniki treningu
         name="red_ball_model",           # podfolder konkretnego eksperymentu
-        exist_ok=True,                   # nadpisuje folder przy ponownym uruchomieniu zamiast tworzyc train2, train3...
+        exist_ok=True,                   # nadpisuje folder przy ponownym uruchomieniu
     )
 
     best_weights_path = project_directory / "red_ball_model" / "weights" / "best.pt"
@@ -30,10 +25,6 @@ def trainYoloModel(dataset_yaml_path: Path, project_directory: Path) -> Path:
 
 
 def evaluateOnTestSet(weights_path: Path, test_images_directory: Path, project_directory: Path) -> None:
-    """
-    Uruchamia wytrenowany model na nieznanych wczesniej obrazach testowych
-    i zapisuje obrazy z naniesionymi predykcjami na dysk.
-    """
     trained_model = YOLO(str(weights_path))
 
     trained_model.predict(
@@ -64,7 +55,7 @@ def main() -> None:
     print("Uruchamiam test modelu na zbiorze testowym...")
     evaluateOnTestSet(best_weights_path, test_images_directory, runs_directory)
 
-    print(f"Gotowe! Sprawdz wyniki w folderze: {runs_directory / 'test_predictions'}")
+    print('Gotowe')
 
 
 if __name__ == "__main__":
