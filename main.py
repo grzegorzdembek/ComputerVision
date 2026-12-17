@@ -1,3 +1,17 @@
+# callbacks:
+# Lab 1: Naiwna petla
+# Lab 2: SimpleBlobDetector
+# Lab 3: Skala szarosci
+# Lab 4A: Hough (Kulka vs Obrecz)
+# Lab 4B: Detekcja Grzbietow (Hessian)
+# Lab 4C: Fuzja Grzbiety + Hough
+# Lab 5: YOLO11n
+# AR Krok 1: Kwadraty + Hierarchia (RETR_TREE)
+# AR Krok 2: Prostowanie Taga (warpPerspective)
+# AR Krok 3: Szescian 3D (solvePnP)
+# AR Krok 4: Orientacja + Optical Flow (3D)
+
+
 import time
 from pathlib import Path
 
@@ -10,7 +24,9 @@ from detector_ar import (
     renderArCubeStep3,
     trackArStep4,
 )
+
 from detector_yolo import detectRedBallYolo
+
 from detectors_classical import (
     convertToGrayscale,
     detectCirclesHough,
@@ -19,10 +35,12 @@ from detectors_classical import (
     detectRidgesAndHough,
     detectRidgesOnly,
 )
+
 from vision_utils import drawHudOverlay, showImageResult
 
 
 def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_callback_index: int = 0) -> None:
+
     grabber = CameraGrabber(camera_source=0, buffer_capacity=30, use_buffer=True).start()
 
     hough_settings = {
@@ -37,20 +55,20 @@ def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_cal
     }
 
     callbacks = [
-        ("AR Krok 4: Orientacja + Optical Flow (3D)", trackArStep4),
-        ("AR Krok 3: Szescian 3D (solvePnP)", renderArCubeStep3),
+        ("AR 4", trackArStep4),
+        ("AR 3", renderArCubeStep3),
         (
-            "AR Krok 2: Prostowanie Taga (warpPerspective)",
+            "AR 2",
             lambda frame: extractArTagsStep2(
                 frame,
                 tag_size=ar_settings["tag_size"],
                 use_lanczos_and_fill=ar_settings["use_lanczos_and_fill"],
             ),
         ),
-        ("AR Krok 1: Kwadraty + Hierarchia (RETR_TREE)", detectArSquaresStep1),
-        ("Lab 5: YOLO11n", detectRedBallYolo),
+        ("AR 1", detectArSquaresStep1),
+        ("Lab 5", detectRedBallYolo),
         (
-            "Lab 4A: Hough (Kulka vs Obrecz)",
+            "Lab 4A",
             lambda frame: detectCirclesHough(
                 frame,
                 hough_param_1=hough_settings["hough_param_1"],
@@ -59,11 +77,11 @@ def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_cal
             ),
         ),
         (
-            "Lab 4B: Detekcja Grzbietow (Hessian)",
+            "Lab 4B",
             lambda frame: detectRidgesOnly(frame, ridge_sigma=hough_settings["ridge_sigma"]),
         ),
         (
-            "Lab 4C: Fuzja Grzbiety + Hough",
+            "Lab 4C",
             lambda frame: detectRidgesAndHough(
                 frame,
                 hough_param_1=hough_settings["hough_param_1"],
@@ -71,10 +89,10 @@ def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_cal
                 ridge_sigma=hough_settings["ridge_sigma"],
             ),
         ),
-        ("Lab 1: Naiwna petla", detectRedBallNaive),
-        ("Lab 2: SimpleBlobDetector", detectRedBallBlob),
-        ("Lab 3: Skala szarosci", convertToGrayscale),
-        ("Brak (surowy obraz)", lambda frame: frame.copy()),
+        ("Lab 1", detectRedBallNaive),
+        ("Lab 2", detectRedBallBlob),
+        ("Lab 3", convertToGrayscale),
+        ("Brak", lambda frame: frame.copy()),
     ]
 
     callback_index = start_callback_index % len(callbacks)
@@ -87,7 +105,7 @@ def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_cal
     metrics_start_time = time.perf_counter()
 
     print("Sterowanie:")
-    print("  [c]   - Zmiana algorytmu (AR 4 -> AR 3 -> AR 2 -> AR 1 -> Lab 5 -> ...)")
+    print("  [c]   - Zmiana algorytmu")
     print("  [f]   - AR Krok 2: przelacz flagi warpPerspective (LANCZOS4+FILL <-> INTER_LINEAR)")
     print("  [b]   - Bufor cykliczny (30 ramek) <-> Bez bufora")
     print("  [w/s] - Prog akumulatora Hougha param2 (+5 / -5)")

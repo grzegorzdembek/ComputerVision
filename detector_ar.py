@@ -1,7 +1,7 @@
-# ar_krok_1: wykrywanie kwadratow (obramowan tagow AR) wraz z hierarchia zagniezdzen (kwadrat w kwadracie)
-# ar_krok_2: prostowanie perspektywy wykrytych kwadratow (getPerspectiveTransform + warpPerspective)
-# ar_krok_3: 2D -> 3D (solvePnP + projectPoints) - rysowanie osi XYZ i szescianu 3D na tagu
-# ar_krok_4: rozpoznawanie orientacji (czarna kropka w jednym z rogow) + stabilizacja Optical Flow
+# ar_krok_1: wykrywanie kwadratow wraz z hierarchia zagniezdzen
+# ar_krok_2: prostowanie perspektywy wykrytych kwadratow
+# ar_krok_3: 2D -> 3D (kalibracja z pliku lub przyblizona + solvePnP + projectPoints) - szescian i osie XYZ
+# ar_krok_4: rozpoznawanie orientacji (czarna kropka w rogu z progiem kontrastu) + Optical Flow na czesciowe zasloniecie
 
 from pathlib import Path
 import sys
@@ -11,10 +11,6 @@ import numpy as np
 
 from vision_utils import readImage, showImageResult
 
-
-# =====================================================================
-# AR KROK 1: WYKRYWANIE KWADRATOW I HIERARCHII ZAGNIEZDZEN
-# =====================================================================
 
 def preprocessForContours(
     image: np.ndarray,
@@ -247,10 +243,6 @@ def detectArSquaresStep1(source: str | Path | np.ndarray) -> np.ndarray | None:
     return image
 
 
-# =====================================================================
-# AR KROK 2: PROSTOWANIE PERSPEKTYWY (HOMOGRAFIA)
-# =====================================================================
-
 def orderQuadCorners(raw_corners: np.ndarray) -> np.ndarray:
     points = raw_corners.reshape(4, 2).astype(np.float32)
     centroid = np.mean(points, axis=0)
@@ -319,14 +311,14 @@ def warpAllDetectedTags(
 
 def drawOrderedCornerMarkers(image: np.ndarray, ordered_corners: np.ndarray) -> None:
     corner_colors = [
-        (0, 0, 255),     # 0: TL - czerwony
-        (0, 255, 0),     # 1: TR - zielony
-        (255, 0, 0),     # 2: BR - niebieski
-        (0, 255, 255),   # 3: BL - zolty
+        (0, 0, 255),
+        (0, 255, 0),
+        (255, 0, 0),
+        (0, 255, 255),
     ]
 
     for corner_index, (coord_x, coord_y) in enumerate(ordered_corners):
-        point_int = (int(round(coord_x)), int(round(coord_y)))
+        point_int = (int(round(float(coord_x))), int(round(float(coord_y))))
         color = corner_colors[corner_index]
         cv.circle(image, point_int, 5, color, -1, cv.LINE_AA)
         cv.putText(image, str(corner_index), (point_int[0] + 6, point_int[1] - 4), cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv.LINE_AA)
@@ -398,16 +390,21 @@ def extractArTagsStep2(
     return visual_frame
 
 
-# =====================================================================
-# AR KROK 3: 2D -> 3D (SOLVEPNP + RZUTOWANIE SZESCIANU I OSI)
-# =====================================================================
+def loadCameraCalibration(calib_path: str | Path = "camera_calib.npz") -> tuple[np.ndarray, np.ndarray] | None:
+    path = Path(calib_path)
+    if not path.is_file():
+        return None
+
+    data = np.load(str(path))
+    if "camera_matrix" not in data or "dist_coeffs" not in data:
+        return None
+
+    camera_matrix = data["camera_matrix"].astype(np.float32)
+    dist_coeffs = data["dist_coeffs"].astype(np.float32)
+    return camera_matrix, dist_coeffs
+
 
 def getApproximateCameraMatrix(frame_width: int, frame_height: int) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Zwraca przyblizona macierz wewnetrzna kamery (K) oraz zerowe znieksztalcenia soczewki.
-    Dla typowej kamery internetowej ogniskowa (focal length) w pikselach jest zblizona
-    do szerokosci klatki, a srodek optyczny lezy na srodku obrazu.
-    """
     focal_length = float(frame_width)
     center_x = frame_width / 2.0
     center_y = frame_height / 2.0
@@ -424,21 +421,36 @@ def getApproximateCameraMatrix(frame_width: int, frame_height: int) -> tuple[np.
     return camera_matrix, dist_coeffs
 
 
+def _getCameraParams(frame_width: int, frame_height: int, camera_matrix: np.ndarray | None, dist_coeffs: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, bool]:
+    if camera_matrix is not None and dist_coeffs is not None:
+        return camera_matrix, dist_coeffs, True
+    loaded = loadCameraCalibration("camera_calib.npz")
+    if loaded is not None:
+        return loaded[0], loaded[1], True
+    approx_matrix, approx_dist = getApproximateCameraMatrix(frame_width, frame_height)
+    return approx_matrix, approx_dist, False
+
+
+def _toSafePoint2D(point_2d: np.ndarray, max_coord: int = 10000) -> tuple[int, int] | None:
+    if not np.all(np.isfinite(point_2d)):
+        return None
+    px = int(round(float(point_2d[0])))
+    py = int(round(float(point_2d[1])))
+    if abs(px) > max_coord or abs(py) > max_coord:
+        return None
+    return (px, py)
+
+
 def estimatePoseAndDrawCube(
     image: np.ndarray,
     ordered_corners_2d: np.ndarray,
     label_text: str | None = None,
+    camera_matrix: np.ndarray | None = None,
+    dist_coeffs: np.ndarray | None = None,
 ) -> tuple[bool, np.ndarray | None, np.ndarray | None]:
-    """
-    Rdzen AR Kroku 3:
-    1) Definiuje 4 znane punkty 3D plaskiego kwadratu (Z = 0).
-    2) Uzywa cv.solvePnP, aby wyznaczyc pozycje (tvec) i obrot (rvec) kamery wzgledem taga.
-    3) Rzutuje wierzcholki szescianu 3D i osie X, Y, Z z powrotem na obraz 2D (cv.projectPoints).
-    """
     frame_height, frame_width = image.shape[:2]
-    camera_matrix, dist_coeffs = getApproximateCameraMatrix(frame_width, frame_height)
+    cam_mat, dist, _ = _getCameraParams(frame_width, frame_height, camera_matrix, dist_coeffs)
 
-    # Idealny kwadrat w przestrzeni 3D (kolejnosc musi odpowiadac ordered_corners_2d: TL, TR, BR, BL)
     object_points_3d = np.array(
         [
             [0.0, 0.0, 0.0],
@@ -454,13 +466,12 @@ def estimatePoseAndDrawCube(
     success, rvec, tvec = cv.solvePnP(
         object_points_3d,
         image_points_2d,
-        camera_matrix,
-        dist_coeffs,
+        cam_mat,
+        dist,
     )
-    if not success:
+    if not success or float(tvec[2, 0]) <= 0.0:
         return False, None, None
 
-    # Wierzcholki szescianu 3D (podstawa na Z=0, gorna sciana wystaje w strone kamery na Z=-1.0)
     cube_points_3d = np.array(
         [
             [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
@@ -468,96 +479,91 @@ def estimatePoseAndDrawCube(
         ],
         dtype=np.float32,
     )
-    projected_cube, _ = cv.projectPoints(cube_points_3d, rvec, tvec, camera_matrix, dist_coeffs)
-    pts = np.int32(projected_cube).reshape(-1, 2)
+    projected_cube, _ = cv.projectPoints(cube_points_3d, rvec, tvec, cam_mat, dist)
+    cube_pts = [_toSafePoint2D(pt) for pt in projected_cube.reshape(8, 2)]
+    if any(pt is None for pt in cube_pts):
+        return False, None, None
 
-    # Rysujemy szescian: zielona podstawa, niebieskie filary, czerwony dach
-    cv.drawContours(image, [pts[:4]], -1, (0, 255, 0), 2)
+    base_array = np.array(cube_pts[:4], dtype=np.int32)
+    roof_array = np.array(cube_pts[4:], dtype=np.int32)
+    cv.drawContours(image, [base_array], -1, (0, 255, 0), 2)
     for i in range(4):
-        cv.line(image, tuple(pts[i]), tuple(pts[i + 4]), (255, 0, 0), 2)
-    cv.drawContours(image, [pts[4:]], -1, (0, 0, 255), 3)
+        cv.line(image, cube_pts[i], cube_pts[i + 4], (255, 0, 0), 2)
+    cv.drawContours(image, [roof_array], -1, (0, 0, 255), 3)
 
-    # Rysujemy osie ukladu wspolrzednych XYZ z rogu nr 0 (TL)
     axis_3d = np.array(
         [
             [0.0, 0.0, 0.0],
-            [0.7, 0.0, 0.0],   # X - czerwona
-            [0.0, 0.7, 0.0],   # Y - zielona
-            [0.0, 0.0, -0.7],  # Z - niebieska (wychodzi z kartki)
+            [0.7, 0.0, 0.0],
+            [0.0, 0.7, 0.0],
+            [0.0, 0.0, -0.7],
         ],
         dtype=np.float32,
     )
-    projected_axis, _ = cv.projectPoints(axis_3d, rvec, tvec, camera_matrix, dist_coeffs)
-    ax_pts = np.int32(projected_axis).reshape(-1, 2)
-    origin = tuple(ax_pts[0])
-    cv.line(image, origin, tuple(ax_pts[1]), (0, 0, 255), 3)
-    cv.line(image, origin, tuple(ax_pts[2]), (0, 255, 0), 3)
-    cv.line(image, origin, tuple(ax_pts[3]), (255, 0, 0), 3)
+    projected_axis, _ = cv.projectPoints(axis_3d, rvec, tvec, cam_mat, dist)
+    ax_pts = [_toSafePoint2D(pt) for pt in projected_axis.reshape(4, 2)]
+    if all(pt is not None for pt in ax_pts):
+        origin = ax_pts[0]
+        cv.line(image, origin, ax_pts[1], (0, 0, 255), 3)
+        cv.line(image, origin, ax_pts[2], (0, 255, 0), 3)
+        cv.line(image, origin, ax_pts[3], (255, 0, 0), 3)
 
     if label_text:
-        cv.putText(image, label_text, (pts[4][0], max(25, pts[4][1] - 10)), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv.LINE_AA)
-        cv.putText(image, label_text, (pts[4][0], max(25, pts[4][1] - 10)), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2, cv.LINE_AA)
+        text_pos = (max(10, cube_pts[4][0]), max(25, cube_pts[4][1] - 10))
+        cv.putText(image, label_text, text_pos, cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv.LINE_AA)
+        cv.putText(image, label_text, text_pos, cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2, cv.LINE_AA)
 
     return True, rvec, tvec
 
 
 def renderArCubeStep3(source: str | Path | np.ndarray, tag_size: int = 200) -> np.ndarray | None:
-    """
-    Callback dla AR Kroku 3 zgodny z main.py: wykrywa kwadraty i rysuje na nich szesciany 3D.
-    """
     clean_image, warped_results = warpAllDetectedTags(source, tag_size=tag_size, use_lanczos_and_fill=False)
     if clean_image is None:
         return None
 
     visual_frame = clean_image.copy()
+    h, w = visual_frame.shape[:2]
+    cam_mat, dist, is_calibrated = _getCameraParams(h, w, None, None)
     for item in warped_results:
-        estimatePoseAndDrawCube(visual_frame, item["ordered_corners"], label_text=f"Tag #{item['square_id']}")
+        estimatePoseAndDrawCube(visual_frame, item["ordered_corners"], label_text=f"Tag #{item['square_id']}", camera_matrix=cam_mat, dist_coeffs=dist)
         drawOrderedCornerMarkers(visual_frame, item["ordered_corners"])
 
+    calib_text = "Kalibracja: camera_calib.npz" if is_calibrated else "Kalibracja: przyblizona (brak .npz)"
+    cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 0, 0), 3, cv.LINE_AA)
+    cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 255, 0) if is_calibrated else (0, 200, 255), 1, cv.LINE_AA)
     return visual_frame
 
 
-# =====================================================================
-# AR KROK 4: ORIENTACJA (KROPKA W ROGU) + OPTICAL FLOW (STABILIZACJA)
-# =====================================================================
-
-def detectOrientationCornerIndex(warped_tag: np.ndarray) -> int:
-    """
-    Sprawdza 4 cwiartki (rogi) wyprostowanego taga w skali szarosci (ignorujac zewnetrzna ramke).
-    Zwraca indeks najciemniejszego rogu (tam, gdzie jest czarna kropka orientacyjna):
-      0 = Lewy-Gorny (TL), 1 = Prawy-Gorny (TR), 2 = Prawy-Dolny (BR), 3 = Lewy-Dolny (BL).
-    """
+def detectOrientationCornerIndex(warped_tag: np.ndarray, min_contrast: float = 20.0) -> tuple[int, bool]:
     gray_tag = cv.cvtColor(warped_tag, cv.COLOR_BGR2GRAY) if len(warped_tag.shape) == 3 else warped_tag
     size = gray_tag.shape[0]
-    margin = int(size * 0.18)  # omijamy gruba czarna ramke na krawedziach taga
+    margin = int(size * 0.18)
     half = size // 2
 
     quadrants = [
-        gray_tag[margin:half, margin:half],              # 0: TL
-        gray_tag[margin:half, half : size - margin],     # 1: TR
-        gray_tag[half : size - margin, half : size - margin],  # 2: BR
-        gray_tag[half : size - margin, margin:half],     # 3: BL
+        gray_tag[margin:half, margin:half],
+        gray_tag[margin:half, half : size - margin],
+        gray_tag[half : size - margin, half : size - margin],
+        gray_tag[half : size - margin, margin:half],
     ]
 
     mean_brightness = [float(np.mean(q)) if q.size > 0 else 255.0 for q in quadrants]
     darkest_index = int(np.argmin(mean_brightness))
-    return darkest_index
+    other_means = [val for idx, val in enumerate(mean_brightness) if idx != darkest_index]
+    contrast = float(np.mean(other_means)) - mean_brightness[darkest_index]
+
+    has_dot = contrast >= min_contrast
+    return (darkest_index if has_dot else 0), has_dot
 
 
 class ArStep4Tracker:
-    """
-    Klasa laczaca AR Krok 3 i Krok 4:
-    - gdy widzi tag, wykrywa jego rogi, odczytuje orientacje (kropka w rogu) i obraca kolejnosc rogow,
-    - gdy tag zniknie lub zostanie chwilowo zasloniety, sledzi poprzednie 4 rogi za pomoca
-      Lucas-Kanade Optical Flow (cv.calcOpticalFlowPyrLK).
-    """
-
-    def __init__(self, max_flow_frames: int = 25):
+    def __init__(self, max_flow_frames: int = 25, max_lk_error: float = 45.0):
         self.prev_gray: np.ndarray | None = None
         self.prev_corners: np.ndarray | None = None
         self.frames_since_detection: int = 0
         self.max_flow_frames: int = max_flow_frames
-        self.last_orientation_idx: int = 0
+        self.max_lk_error: float = max_lk_error
+        self.last_has_dot: bool = False
 
         self.lk_params = dict(
             winSize=(21, 21),
@@ -566,9 +572,21 @@ class ArStep4Tracker:
         )
 
     def reset(self) -> None:
-        self.prev_gray = None
         self.prev_corners = None
         self.frames_since_detection = 0
+        self.last_has_dot = False
+
+    def _isQuadValid(self, corners_4x2: np.ndarray, frame_w: int, frame_h: int) -> bool:
+        if not np.all(np.isfinite(corners_4x2)):
+            return False
+        if np.any(corners_4x2[:, 0] < -frame_w * 0.5) or np.any(corners_4x2[:, 0] > frame_w * 1.5):
+            return False
+        if np.any(corners_4x2[:, 1] < -frame_h * 0.5) or np.any(corners_4x2[:, 1] > frame_h * 1.5):
+            return False
+        if not cv.isContourConvex(corners_4x2.reshape(4, 1, 2).astype(np.float32)):
+            return False
+        sides = [float(np.linalg.norm(corners_4x2[(i + 1) % 4] - corners_4x2[i])) for i in range(4)]
+        return min(sides) >= 12.0
 
     def processFrame(self, source: str | Path | np.ndarray) -> np.ndarray | None:
         image = readImage(source)
@@ -576,33 +594,43 @@ class ArStep4Tracker:
             return None
 
         visual_frame = image.copy()
+        frame_h, frame_w = image.shape[:2]
         curr_gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
+        cam_mat, dist, _ = _getCameraParams(frame_w, frame_h, None, None)
 
-        # 1) Proba normalnego wykrycia najwiekszego/najwazniejszego taga (Krok 1 + 2)
         _, warped_results = warpAllDetectedTags(image, tag_size=200, use_lanczos_and_fill=False)
 
         active_corners: np.ndarray | None = None
         tracking_mode = "BRAK TAGA"
 
+        best_tag: dict | None = None
         if warped_results:
-            # Wybieramy najwiekszy tag (lub zagniezdzony jesli jest)
-            best_tag = max(warped_results, key=lambda item: (item["nesting_depth"] > 0, item["area"]))
+            parent_ids = {item["parent_square_id"] for item in warped_results if item["parent_square_id"] is not None}
+            for item in warped_results:
+                dot_idx, has_dot = detectOrientationCornerIndex(item["warped_tag"])
+                item["dot_idx"] = dot_idx
+                item["has_dot"] = has_dot and (item["square_id"] not in parent_ids)
 
-            # Krok 4a: sprawdzamy, w ktorym rogu jest czarna kropka orientacyjna
-            dot_corner_idx = detectOrientationCornerIndex(best_tag["warped_tag"])
-            self.last_orientation_idx = dot_corner_idx
+            dot_tags = [item for item in warped_results if item["has_dot"]]
+            if dot_tags:
+                best_tag = max(dot_tags, key=lambda item: (item["nesting_depth"] > 0, item["area"]))
+            elif not (self.last_has_dot and self.prev_corners is not None and self.frames_since_detection < self.max_flow_frames):
+                best_tag = max(warped_results, key=lambda item: (item["nesting_depth"] > 0, item["area"]))
 
-            # Obracamy kolejnosc naroznikow tak, aby rog z kropka zawsze byl rogiem nr 0 (TL)
+        if best_tag is not None:
+            dot_corner_idx = best_tag["dot_idx"]
+            has_dot = best_tag["has_dot"]
+
             oriented_corners = np.roll(best_tag["ordered_corners"], -dot_corner_idx, axis=0)
 
             active_corners = oriented_corners.astype(np.float32)
             self.prev_corners = active_corners.reshape(-1, 1, 2)
             self.frames_since_detection = 0
-            tracking_mode = f"DETEKCJA (kropka -> rog #{dot_corner_idx})"
+            self.last_has_dot = has_dot
+            tracking_mode = f"DETEKCJA (kropka -> rog #{dot_corner_idx})" if has_dot else "DETEKCJA (brak kropki)"
 
-        # 2) Jesli nie wykryto taga, ale mamy go z poprzedniej klatki -> Optical Flow!
         elif self.prev_gray is not None and self.prev_corners is not None and self.frames_since_detection < self.max_flow_frames:
-            next_corners, status, _ = cv.calcOpticalFlowPyrLK(
+            next_corners, status, err = cv.calcOpticalFlowPyrLK(
                 self.prev_gray,
                 curr_gray,
                 self.prev_corners,
@@ -610,25 +638,46 @@ class ArStep4Tracker:
                 **self.lk_params,
             )
 
-            # Jesli udalo sie przesledzic wszystkie 4 narozniki
-            if next_corners is not None and status is not None and int(np.sum(status)) == 4:
-                active_corners = next_corners.reshape(4, 2).astype(np.float32)
-                self.prev_corners = next_corners
-                self.frames_since_detection += 1
-                tracking_mode = f"OPTICAL FLOW ({self.frames_since_detection}/{self.max_flow_frames})"
+            if next_corners is not None and status is not None and err is not None:
+                status_flat = status.reshape(4)
+                err_flat = err.reshape(4)
+                next_flat = next_corners.reshape(4, 2)
+                prev_flat = self.prev_corners.reshape(4, 2)
+
+                good_mask = np.zeros(4, dtype=bool)
+                for i in range(4):
+                    px, py = next_flat[i]
+                    in_frame = (0 <= px < frame_w) and (0 <= py < frame_h)
+                    if status_flat[i] == 1 and err_flat[i] <= self.max_lk_error and in_frame:
+                        good_mask[i] = True
+
+                good_count = int(np.sum(good_mask))
+                if good_count >= 2:
+                    median_shift = np.median(next_flat[good_mask] - prev_flat[good_mask], axis=0)
+                    tracked = prev_flat.copy()
+                    for i in range(4):
+                        tracked[i] = next_flat[i] if good_mask[i] else (prev_flat[i] + median_shift)
+
+                    if self._isQuadValid(tracked, frame_w, frame_h):
+                        active_corners = tracked.astype(np.float32)
+                        self.prev_corners = active_corners.reshape(-1, 1, 2)
+                        self.frames_since_detection += 1
+                        tracking_mode = f"OPTICAL FLOW ({self.frames_since_detection}/{self.max_flow_frames}, rogi: {good_count}/4)"
+                    else:
+                        self.reset()
+                else:
+                    self.reset()
             else:
                 self.reset()
 
-        # 3) Jesli mamy aktywne 4 narozniki (z detekcji albo z Optical Flow), rysujemy szescian 3D
         if active_corners is not None:
-            estimatePoseAndDrawCube(visual_frame, active_corners, label_text=tracking_mode)
+            estimatePoseAndDrawCube(visual_frame, active_corners, label_text=tracking_mode, camera_matrix=cam_mat, dist_coeffs=dist)
             drawOrderedCornerMarkers(visual_frame, active_corners)
 
         self.prev_gray = curr_gray
         return visual_frame
 
 
-# Domyslna instancja trackera do uzycia w main.py
 AR_STEP4_TRACKER = ArStep4Tracker(max_flow_frames=25)
 
 
@@ -636,26 +685,21 @@ def trackArStep4(source: str | Path | np.ndarray) -> np.ndarray | None:
     return AR_STEP4_TRACKER.processFrame(source)
 
 
-# =====================================================================
-# SCENA TESTOWA (SYNTETYCZNA)
-# =====================================================================
-
-def createSyntheticArTestScene() -> np.ndarray:
+def createSyntheticArTestScene(shift_xy: tuple[float, float] = (0.0, 0.0), occlude_br_corner: bool = False) -> np.ndarray:
     scene = np.full((620, 1020, 3), 245, dtype=np.uint8)
 
-    # Schemat zagniezdzen (1, 2, 3 - 4)
     cv.rectangle(scene, (50, 50), (170, 170), (20, 20, 20), 4)
     cv.rectangle(scene, (240, 60), (350, 170), (20, 20, 20), 4)
     cv.rectangle(scene, (60, 240), (420, 560), (20, 20, 20), 5)
     cv.rectangle(scene, (120, 300), (210, 390), (20, 20, 20), 4)
 
-    # Przechylony tag AR z czarna kropka orientacyjna w prawym-dolnym rogu
     flat_tag = np.full((240, 240, 3), 255, dtype=np.uint8)
     cv.rectangle(flat_tag, (0, 0), (239, 239), (15, 15, 15), 24)
-    cv.circle(flat_tag, (175, 175), 26, (10, 10, 10), -1)  # kropka orientacyjna
+    cv.circle(flat_tag, (175, 175), 26, (10, 10, 10), -1)
 
+    dx, dy = shift_xy
     src_pts = np.array([[0, 0], [239, 0], [239, 239], [0, 239]], dtype=np.float32)
-    tilted_pts = np.array([[560, 110], [835, 155], [790, 445], [515, 385]], dtype=np.float32)
+    tilted_pts = np.array([[560 + dx, 110 + dy], [835 + dx, 155 + dy], [790 + dx, 445 + dy], [515 + dx, 385 + dy]], dtype=np.float32)
     tilt_matrix = cv.getPerspectiveTransform(src_pts, tilted_pts)
     warped_onto_scene = cv.warpPerspective(flat_tag, tilt_matrix, (scene.shape[1], scene.shape[0]))
 
@@ -663,13 +707,24 @@ def createSyntheticArTestScene() -> np.ndarray:
     cv.fillConvexPoly(tag_mask, tilted_pts.astype(np.int32), 255)
     scene[tag_mask == 255] = warped_onto_scene[tag_mask == 255]
 
+    if occlude_br_corner:
+        cv.circle(scene, (int(790 + dx), int(445 + dy)), 60, (120, 160, 210), -1)
+
     return scene
 
 
 if __name__ == "__main__":
-    test_source: str | np.ndarray = sys.argv[1] if len(sys.argv) > 1 else createSyntheticArTestScene()
-
-    showImageResult("AR Krok 1 - Kwadraty", detectArSquaresStep1(test_source))
-    showImageResult("AR Krok 2 - Prostowanie", extractArTagsStep2(test_source, use_lanczos_and_fill=True))
-    showImageResult("AR Krok 3 - Szescian 3D (solvePnP)", renderArCubeStep3(test_source))
-    showImageResult("AR Krok 4 - Orientacja + Optical Flow", trackArStep4(test_source))
+    if len(sys.argv) > 1:
+        test_source: str | np.ndarray = sys.argv[1]
+        showImageResult("AR Krok 1 - Kwadraty", detectArSquaresStep1(test_source))
+        showImageResult("AR Krok 2 - Prostowanie", extractArTagsStep2(test_source, use_lanczos_and_fill=True))
+        showImageResult("AR Krok 3 - Szescian 3D (solvePnP)", renderArCubeStep3(test_source))
+        showImageResult("AR Krok 4 - Orientacja + Optical Flow", trackArStep4(test_source))
+    else:
+        frame_1 = createSyntheticArTestScene(shift_xy=(0.0, 0.0), occlude_br_corner=False)
+        frame_2 = createSyntheticArTestScene(shift_xy=(16.0, 8.0), occlude_br_corner=True)
+        showImageResult("AR Krok 1 - Kwadraty", detectArSquaresStep1(frame_1))
+        showImageResult("AR Krok 2 - Prostowanie", extractArTagsStep2(frame_1, use_lanczos_and_fill=True))
+        showImageResult("AR Krok 3 - Szescian 3D (solvePnP)", renderArCubeStep3(frame_1))
+        showImageResult("AR Krok 4 - Klatka 1 (Detekcja + kropka)", trackArStep4(frame_1))
+        showImageResult("AR Krok 4 - Klatka 2 (Optical Flow + zasloniecie)", trackArStep4(frame_2))
