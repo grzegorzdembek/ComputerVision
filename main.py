@@ -176,7 +176,6 @@ def runCamera(window_title: str = "Real-Time Computer Vision Sandbox", start_cal
 
 
 if __name__ == "__main__":
-    # --- Test na pojedynczym pliku (odkomentuj, zeby przetestowac bez kamery) ---
     # test_image_path = Path("test01.jpg")
     # showImageResult("AR Krok 1 - Kwadraty", detectArSquaresStep1(test_image_path))
     # showImageResult("AR Krok 2 - Prostowanie (LANCZOS4)", extractArTagsStep2(test_image_path, use_lanczos_and_fill=True))
