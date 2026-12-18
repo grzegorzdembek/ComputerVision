@@ -528,9 +528,9 @@ def renderArCubeStep3(source: str | Path | np.ndarray, tag_size: int = 200) -> n
         estimatePoseAndDrawCube(visual_frame, item["ordered_corners"], label_text=f"Tag #{item['square_id']}", camera_matrix=cam_mat, dist_coeffs=dist)
         drawOrderedCornerMarkers(visual_frame, item["ordered_corners"])
 
-    calib_text = "Kalibracja: camera_calib.npz" if is_calibrated else "Kalibracja: przyblizona (brak .npz)"
-    cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 0, 0), 3, cv.LINE_AA)
-    cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 255, 0) if is_calibrated else (0, 200, 255), 1, cv.LINE_AA)
+    #calib_text = "Kalibracja: camera_calib.npz" if is_calibrated else "Kalibracja przyblizona (brak .npz)"
+    #cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 0, 0), 3, cv.LINE_AA)
+    #cv.putText(visual_frame, calib_text, (12, h - 14), cv.FONT_HERSHEY_SIMPLEX, 0.50, (0, 255, 0) if is_calibrated else (0, 200, 255), 1, cv.LINE_AA)
     return visual_frame
 
 
